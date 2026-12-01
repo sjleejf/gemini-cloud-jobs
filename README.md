@@ -50,6 +50,15 @@ Each run loops ~5 h and starts the next one itself (cron every 3 h only restarts
 Keys 1 and 6 are refused by Google (HTTP 403 “free tier is not available for this project”) from everywhere, so only keys 2–5
 work; `gemini.py` skips them by itself. Logs are public: batch ids and counts only.
 
+## Job `live-private` (built + switched on 2026-12-01; no Gemini)
+`jobs/live_private.py` + workflow `live-private.yml`. Sunday (21:02-23:45 KST) and Wednesday (22:32-23:45 KST), at a random
+time, sets that day's finished live broadcasts to private. Only videos with a live start time on that day; it never sets any
+other visibility. Many cron entries (GitHub fires them late) → the first run sleeps to the chosen time, chaining runs when
+the wait is over ~5 h. Missed night: caught up until the end of the next day. A push of this job runs a check that changes
+nothing. Private bucket: `live-private/youtube.json` (OAuth client + refresh token + random salt), `live-private/state.json`
+(days done). If the sign-in is ever renewed on the PC (`token.json` of the upload tool), upload the new refresh token to
+`youtube.json`. Off switch: disable the workflow in the Actions tab.
+
 ## Adding a job
 
 1. `jobs/<name>/run.py` (+ `requirements.txt` if it needs packages). Read and write only under

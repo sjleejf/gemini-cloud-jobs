@@ -1,0 +1,66 @@
+name: Live feeds to private
+
+# Sunday and Wednesday nights (KST): make that day's finished live broadcasts private at a random time.
+# See jobs/live_private.py. GitHub's cron fires late and skips often, so there are many entries: the first
+# one that fires sleeps until the chosen time, handing over to a successor when the wait is too long
+# (public repo, so the waiting minutes are free). No token that expires is involved on the GitHub side.
+# Public logs: the job prints dates and counts only.
+
+on:
+  push:                              # a change to this job is checked at once (sign in + count, no changes)
+    paths:
+      - 'jobs/live_private.py'
+      - '.github/workflows/live-private.yml'
+  schedule:
+    - cron: '7,27,47 0-14 * * 0,3'     # Sun + Wed 09:07 - 23:47 KST
+    - cron: '17,47 15-23 * * 0,3'      # catch-up if the night was missed: Mon + Thu 00:17 - 08:47 KST
+  workflow_dispatch:
+    inputs:
+      check:
+        description: 'true = only sign in and count, change nothing'
+        required: false
+        default: 'false'
+
+permissions:
+  contents: read
+  actions: write            # to start the successor, and to keep this schedule switched on
+
+concurrency:
+  # a check must never displace the waiting night run
+  group: cloud-live-private${{ (github.event_name == 'push' || github.event.inputs.check == 'true') && '-check' || '' }}
+  cancel-in-progress: false
+
+jobs:
+  live-private:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      CHECK: ${{ github.event_name == 'push' || github.event.inputs.check == 'true' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run
+        id: run
+        run: python -X utf8 jobs/live_private.py ${{ env.CHECK == 'true' && 'check' || '' }}
+      - name: Hand over to the next run
+        # also after a failure, so one bad night keeps being retried (until the end of the next day)
+        if: ${{ !cancelled() && env.CHECK != 'true' && (steps.run.outputs.more == 'true' || steps.run.outcome == 'failure') }}
+        run: |
+          if [ "${{ steps.run.outcome }}" != "success" ]; then
+            day=$(TZ=Asia/Seoul date +%u)
+            case "$day" in 7|1|3|4) sleep 600 ;; *) exit 0 ;; esac
+          fi
+          curl -sS -o /dev/null -w "next run requested: HTTP %{http_code}\n" -X POST \
+            -H "Authorization: Bearer ${{ github.token }}" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/live-private.yml/dispatches" \
+            -d '{"ref":"${{ github.ref_name }}"}'
+      - name: Keep the schedule switched on   # GitHub disables schedules of a quiet public repo after 60 days
+        if: ${{ !cancelled() }}
+        run: |
+          curl -sS -o /dev/null -w "keep-alive: HTTP %{http_code}\n" -X PUT \
+            -H "Authorization: Bearer ${{ github.token }}" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/live-private.yml/enable"
