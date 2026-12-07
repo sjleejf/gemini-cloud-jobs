@@ -35,7 +35,7 @@ fresh calls (≤ 3 days old), ≤ 6 per run; calls packed by audio length (≈ 4
 prints counts only — never a file name or call text.** A public repo's schedule is switched off by GitHub after 60 days
 without repo activity — re-enable it in the Actions tab (or push anything).
 
-## Job `segcut` (built + switched on 2026-11-24; Gemini cuts the Bible for the 떠디 app, around the clock)
+## Job `segcut` (built 2026-11-24; FINISHED and switched off 2026-12-08: queue empty, cron removed, config enabled=false)
 `jobs/segcut/run.py` + workflow `segcut.yml`. The PC (`@SJ's H∕G 떠디\scripts\seg_v2\segcut_queue.py`) puts batches (prompt =
 rules + atoms) into the private bucket under `segcut/queue/`; this job answers them one by one with Gemini (3.6-flash all day,
 3.8-flash only in its good hours), checks each answer with a copy of `seg_v2.validate`, and stores it in `segcut/answers/`.

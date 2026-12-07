@@ -1,7 +1,8 @@
 name: Segcut (Gemini cuts the Bible for 떠디)
 
 # Gemini cuts the remaining Bible books into short reading pieces, around the clock. See jobs/segcut/run.py.
-# 2026-12-04: queue refilled (12 more batches); this change also starts a run at once.
+# 2026-12-08: FINISHED (all 66 books live) and switched off: config.json enabled=false, and the cron (was '23 */3 * * *') removed.
+# To use it again: put the cron back, `segcut_queue.py start`, and give it a budget again in cloud_budget.json.
 # One run loops for ~5 h (it sends a request only when its daily budget and the clock allow, ~1 every 10-50 min), then starts
 # the next run itself, so there is no gap even though GitHub's cron fires only every few hours. The cron below is just the
 # safety net that restarts the chain if it ever breaks; the job exits at once when the queue is empty or config.json says
@@ -13,8 +14,6 @@ on:
     paths:
       - 'jobs/segcut/**'
       - '.github/workflows/segcut.yml'
-  schedule:
-    - cron: '23 */3 * * *'
   workflow_dispatch:
 
 permissions:
