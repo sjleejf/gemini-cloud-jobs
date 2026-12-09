@@ -20,8 +20,9 @@ MODELS = ['gemini-3.6-flash', 'gemini-3.8-flash']          # owner, 2026-11-02: 
 MP3 = ['-vn', '-ac', '1', '-ar', '16000', '-b:a', '24k']   # speech only: 1 h ≈ 11 MB, which fits one request
 
 
-def run(cmd):
-    return subprocess.run(cmd, check=True, capture_output=True)
+def run(cmd, timeout=900):
+    # 2026-11-20: a corrupt 797 MB .amr made ffmpeg spin for hours (2 orphans); timeout kills it, run.py then counts a failed try
+    return subprocess.run(cmd, check=True, capture_output=True, timeout=timeout)
 
 
 def to_mp3(src, dst):
@@ -95,14 +96,35 @@ INSTR = (
     "5. 말을 한국어로 번역하지 말고 들린 언어 그대로 쓴다. 설명·머리말·맺음말은 쓰지 않는다.")
 
 
-def build_parts(items, ref_mp3=None):
+def vocab_text(vocab):
+    """The owner's names and church words (owner, 2026-12-09: names were often misheard). vocab comes from the PC
+    (@개인 자료 검색 vocab.py) through the private Dropbox — this public repo never holds it."""
+    if not vocab:
+        return ''
+    return ("\n\n참고 낱말 — 이 통화들에 자주 나오는 사람 이름과 교회 낱말이다. 들린 말이 이 가운데 하나로 들리면 이 표기대로 "
+            "적어라(비슷한 소리의 다른 이름으로 바꾸어 적지 말 것). 들리지 않은 이름을 이 목록에서 골라 넣지는 마라. 아이들은 흔히 "
+            "이름 두 글자로만 불린다(김철수 → ‘철수야’, ‘철수가’).\n사람 이름: " + ', '.join(vocab.get('names') or [])
+            + "\n교회·장소 낱말: " + ', '.join(vocab.get('words') or []))
+
+
+def household(name, vocab):
+    """'[GGG] 김철수' → the names of 김철수's household, or []."""
+    houses = (vocab or {}).get('houses') or {}
+    for n, members in sorted(houses.items(), key=lambda x: -len(x[0])):     # 서민경 before 서민
+        if n and n in (name or ''):
+            return members
+    return []
+
+
+def build_parts(items, ref_mp3=None, vocab=None):
     """items: [(counterpart name, mp3 path)] → Gemini parts."""
-    parts = [{'text': INTRO}]
+    parts = [{'text': INTRO + vocab_text(vocab)}]
     if ref_mp3:
         parts += [{'text': '[‘나’(이상준 목사)의 목소리 견본]'},
                   {'inline_data': {'mime_type': 'audio/mp3', 'data': _b64(ref_mp3)}}]
     for i, (name, path) in enumerate(items, 1):
-        parts += [{'text': f'[통화 {i} — 상대(연락처 이름): {name}]'},
+        fam = household(name, vocab)
+        parts += [{'text': f'[통화 {i} — 상대(연락처 이름): {name}]' + (f' (이 가정 식구: {", ".join(fam)})' if fam else '')},
                   {'inline_data': {'mime_type': 'audio/mp3', 'data': _b64(path)}}]
     parts.append({'text': INSTR})
     return parts
@@ -156,9 +178,9 @@ def to_samsung_layout(result, counterpart):
     return '\n'.join(out)
 
 
-def transcribe(items, ref_mp3=None, task='sjindex_calls', models=None):
+def transcribe(items, ref_mp3=None, task='sjindex_calls', models=None, vocab=None):
     """items [(name, mp3)] → ({N: result}, model, raw text). One Gemini request (one model unless `models` has more)."""
-    parts = build_parts(items, ref_mp3)
+    parts = build_parts(items, ref_mp3, vocab)
     model, text = gemini.generate(None, models or MODELS, parts=parts, max_tokens=60000, timeout=900, task=task,
                                   units=len(items))
     return parse_answer(text), model, text

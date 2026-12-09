@@ -42,6 +42,7 @@ BATCH_SEC = int(os.environ.get('CALLS_BATCH_SEC', '2700'))  # audio per request 
 BATCH_MAX_CALLS = 25
 BATCH_MAX_BYTES = 15 * 1024 * 1024                          # one request must stay under 20 MB
 FRESH_DAYS = 3
+MAX_BYTES = 150 * 1024 * 1024                               # larger = not a normal call recording (a 797 MB .amr hung ffmpeg for hours, 2026-11-20)
 MIN_BYTES = 30000                                           # smaller = no speech
 MAX_ATTEMPTS = 3
 
@@ -96,6 +97,23 @@ def fail(st, key, why):
         st['done'][key] = {'s': 'failed', 'why': why}
 
 
+def load_vocab(box):
+    """The owner's names / church words, written by the PC into the private transcripts folder (never printed here)."""
+    path = os.path.join(tempfile.mkdtemp(), 'v.json')
+    try:
+        box.download(f'{TEXT}/_vocab.json', path)
+        with open(path, encoding='utf-8') as f:
+            v = json.load(f)
+        say(f'word list: {len(v.get("names") or [])} names')
+        return v
+    except Exception:
+        say('no word list')
+        return None
+    finally:
+        if os.path.exists(path):
+            os.remove(path)
+
+
 def other_label(who):
     return '상대' if re.fullmatch(r'[\d\-+ ]+', who) else who      # a bare phone number is no name
 
@@ -111,6 +129,7 @@ def main():
     say(f'quota day {today}: back-catalogue requests {st["n"]["old"]}/{CAP["old"]}, fresh {st["n"]["new"]}/{CAP["new"]}')
 
     box = dbx.Dropbox()
+    vocab = load_vocab(box)
     files = box.list_all(ARCHIVE)
     have = set()                                                  # transcripts that already exist (made by the PC job or shared by hand)
     for t in box.list_all(TEXT):
@@ -124,6 +143,9 @@ def main():
             continue
         if f['size'] < MIN_BYTES:
             st['done'][info[0]] = {'s': 'empty'}
+            continue
+        if f['size'] > MAX_BYTES:
+            st['done'][info[0]] = {'s': 'failed', 'why': 'file too large'}
             continue
         cand.append((info[1], info[2], f, info))
     cand.sort(key=lambda c: (c[0], c[1]), reverse=True)          # newest first
@@ -186,7 +208,7 @@ def main():
             spans.append((first, n))
         fails = st.get('fails', 0)
         try:                                                      # ONE model per try (a 503 spends quota on every model asked);
-            result, model, _raw = T.transcribe(items, REF, models=[T.MODELS[fails % 2]])   # 3.6, then 3.8 after a failure
+            result, model, _raw = T.transcribe(items, REF, models=[T.MODELS[fails % 2]], vocab=vocab)   # 3.6, then 3.8 after a failure
             st['fails'], st['rest_until'] = 0, 0
         except gemini.GeminiError as e:
             fails += 1                                            # not the call's fault: no attempt counted against it
