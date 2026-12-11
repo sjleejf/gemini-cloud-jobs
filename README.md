@@ -50,6 +50,14 @@ Each run loops ~5 h and starts the next one itself (cron every 3 h only restarts
 Keys 1 and 6 are refused by Google (HTTP 403 “free tier is not available for this project”) from everywhere, so only keys 2–5
 work; `gemini.py` skips them by itself. Logs are public: batch ids and counts only.
 
+## Job `aimatch` (built + switched on 2026-12-11)
+`jobs/aimatch/run.py` + workflow `aimatch.yml` (cron every 3 h restarts a broken chain; each run loops ~5 h and starts the next).
+Gemini **3.8-flash only (never Claude; 3.6 failed the test: it thinks past its output limit)** matches the LEB English to the
+Hebrew word groups of the ~5,400 OT verses the 떠디 app's rule-based matcher is unsure about, checks that the chunks rebuild
+the LEB exactly, stores results in the private bucket `aimatch/results/<Book>.json` and re-publishes the book into the app's
+`corpus-test` bucket itself. Budget: 30 requests per quota day, KST hours 4-7, 9-10, 13-14 (bucket `aimatch/config.json`,
+mirrored in `@Gemini 관련\cloud_budget.json`). PC side and details: 떠디 CLAUDE.md "AI word matching of the unsure OT verses".
+
 ## Job `live-private` (built + switched on 2026-12-01; no Gemini)
 `jobs/live_private.py` + workflow `live-private.yml`. Sunday (21:02-23:45 KST) and Wednesday (22:32-23:45 KST), at a random
 time, sets that day's finished live broadcasts to private. Only videos with a live start time on that day; it never sets any
