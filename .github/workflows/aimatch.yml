@@ -1,0 +1,56 @@
+name: Aimatch (Gemini matches LEB English to Hebrew for 떠디)
+
+# Gemini (3.8-flash; 3.6-flash only if config allows — never Claude) matches the LEB English to the Hebrew word groups of the
+# ~5,400 OT verses the 떠디 app's rule-based matcher is unsure about, and publishes each book into the app itself.
+# See jobs/aimatch/run.py. One run loops ~5 h, then starts the next itself; the cron only restarts a broken chain.
+# The job exits at once when everything is matched or config.json says "enabled": false.
+# Public repo → free minutes and PUBLIC logs: the job prints batch ids and counts only.
+
+on:
+  push:
+    paths:
+      - 'jobs/aimatch/**'
+      - '.github/workflows/aimatch.yml'
+  workflow_dispatch:
+  schedule:
+    - cron: '41 */3 * * *'
+
+permissions:
+  contents: read
+  actions: write            # to start the next run (workflow_dispatch by GITHUB_TOKEN does start a run)
+
+concurrency:
+  group: cloud-aimatch
+  cancel-in-progress: false
+
+jobs:
+  aimatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    env:
+      JOB: aimatch
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      GEMINI_API_KEY_1: ${{ secrets.GEMINI_API_KEY_1 }}
+      GEMINI_API_KEY_2: ${{ secrets.GEMINI_API_KEY_2 }}
+      GEMINI_API_KEY_3: ${{ secrets.GEMINI_API_KEY_3 }}
+      GEMINI_API_KEY_4: ${{ secrets.GEMINI_API_KEY_4 }}
+      GEMINI_API_KEY_5: ${{ secrets.GEMINI_API_KEY_5 }}
+      GEMINI_API_KEY_6: ${{ secrets.GEMINI_API_KEY_6 }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Match (pulls and pushes its own state)
+        id: run
+        run: python -X utf8 jobs/aimatch/run.py
+      - name: Hand over to the next run
+        if: ${{ !cancelled() && steps.run.outputs.more != 'false' }}
+        run: |
+          # a crash (no output) waits two minutes first, so a broken run can never spin
+          if [ "${{ steps.run.outcome }}" != "success" ]; then sleep 120; fi
+          curl -sS -o /dev/null -w "next run requested: HTTP %{http_code}\n" -X POST \
+            -H "Authorization: Bearer ${{ github.token }}" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/aimatch.yml/dispatches" \
+            -d '{"ref":"${{ github.ref_name }}"}'
