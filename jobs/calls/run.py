@@ -25,6 +25,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import transcribe as T  # noqa: E402  (puts the repo root on sys.path → gemini)
+import transcribe1 as T1  # noqa: E402  (Gemini Transcribe 1, first choice since 2026-12-18)
 import dbx  # noqa: E402
 
 gemini = T.gemini
@@ -45,6 +46,7 @@ FRESH_DAYS = 3
 MAX_BYTES = 150 * 1024 * 1024                               # larger = not a normal call recording (a 797 MB .amr hung ffmpeg for hours, 2026-11-20)
 MIN_BYTES = 30000                                           # smaller = no speech
 MAX_ATTEMPTS = 3
+T1_MINUTES = int(os.environ.get('CALLS_T1_MINUTES', '30'))  # Transcribe 1 work per run (the workflow allows 45 min)
 
 _NAME = re.compile(r'^통화(?: 녹음)?\s+(?P<who>.+?)_(?P<d>\d{6})_(?P<t>\d{6})')
 _OLD = re.compile(r'^(?P<app>phone|kakao|whatsapp|wechat|zoom)_(?P<d>\d{8})-(?P<t>\d{6})(?:_(?P<who>.+?))?\.amr$', re.I)
@@ -73,9 +75,14 @@ def call_info(name):
 
 
 def load_state():
+    st = {'done': {}, 'tries': {}, 'day': '', 'n': {'old': 0, 'new': 0}}
     if os.path.exists(STATE):
-        return json.load(open(STATE, encoding='utf-8'))
-    return {'done': {}, 'tries': {}, 'day': '', 'n': {'old': 0, 'new': 0}}
+        st = json.load(open(STATE, encoding='utf-8'))
+    if not st.get('t1_reopened'):                                 # 2026-12-18: Transcribe 1 has no length limit —
+        for k in [k for k, v in st['done'].items() if v.get('why') == 'too long']:   # the long calls get their turn
+            st['done'].pop(k); st['tries'].pop(k, None)
+        st['t1_reopened'] = 1
+    return st
 
 
 def save_state(st):
@@ -118,14 +125,91 @@ def other_label(who):
     return '상대' if re.fullmatch(r'[\d\-+ ]+', who) else who      # a bare phone number is no name
 
 
+def next_quota_day():
+    """Unix time of the next midnight in Los Angeles (when the free allowance comes back)."""
+    from zoneinfo import ZoneInfo
+    now = datetime.datetime.now(ZoneInfo('America/Los_Angeles'))
+    return (now.replace(hour=0, minute=5, second=0, microsecond=0) + datetime.timedelta(days=1)).timestamp()
+
+
+def t1_rest(st, e):
+    """Transcribe 1 could not be asked: per-day limits → rest until the quota day turns, busy → 30 min."""
+    msg = str(e)
+    st['t1_rest_until'] = next_quota_day() if ('parked' in msg or '429' in msg) else time.time() + 1800
+    say(f'  Transcribe 1 not available now ({msg[:60].splitlines()[0]}); resting it '
+        f'{round((st["t1_rest_until"] - time.time()) / 60)} min')
+
+
+def t1_one(box, st, f, info, tmp, vocab):
+    """One call through Transcribe 1. True = done (written / empty / silent / given up); False = leave it for the Flash
+    method. Raises T1.Unavailable (stop using Transcribe 1 for now)."""
+    key, date, _t, who, fname = info
+    src = os.path.join(tmp, f"{f['id'].replace(':', '_')}{os.path.splitext(f['name'])[1]}")
+    mp3 = src + '.mp3'
+    try:
+        box.download(f['id'], src)
+        T.to_mp3(src, mp3)
+        dur = T.duration(mp3)
+    except Exception as e:
+        say(f'  one call skipped ({type(e).__name__})')
+        fail(st, key, 'download/convert')
+        return True
+    finally:
+        if os.path.exists(src):
+            os.remove(src)
+    try:
+        if dur < 2:
+            st['done'][key] = {'s': 'empty'}
+            return True
+        try:
+            r = T1.transcribe_call(mp3, dur, REF, vocab, say=say)
+        except T1.Failed as e:
+            say(f'  Transcribe 1 gave no usable answer ({str(e)[:40]}) — left for the Flash method')
+            st.setdefault('t1_failed', {})[key] = int(time.time())     # tried again after 7 days
+            return False
+        if r['silent'] or not r['lines']:
+            st['done'][key] = {'s': 'silent', 'model': T1.MODEL}
+            return True
+        box.upload(f'{TEXT}/20{date[2:4]}년/{fname}', ('\ufeff' + T.to_samsung_layout(r, other_label(who))).encode('utf-8'))
+        st['done'][key] = {'s': 'ok', 'lines': len(r['lines']), 'model': T1.MODEL, 'min': round(dur / 60)}
+        st['n']['t1'] = st['n'].get('t1', 0) + 1
+        return True
+    finally:
+        if os.path.exists(mp3):
+            os.remove(mp3)
+
+
+def t1_pass(box, st, cand, vocab, minutes):
+    """Transcribe 1 over the waiting calls in order, for up to `minutes`. Returns the calls still waiting."""
+    if time.time() < st.get('t1_rest_until', 0):
+        say(f'Transcribe 1 resting — {round((st["t1_rest_until"] - time.time()) / 60)} min left')
+        return cand
+    deadline, tmp, done, left = time.time() + minutes * 60, tempfile.mkdtemp(), 0, []
+    for n, c in enumerate(cand):
+        if time.time() > deadline:
+            left += cand[n:]; break
+        if time.time() - st.get('t1_failed', {}).get(c[3][0], 0) < 7 * 86400:
+            left.append(c); continue
+        try:
+            if t1_one(box, st, c[2], c[3], tmp, vocab):
+                done += 1
+            else:
+                left.append(c)
+        except T1.Unavailable as e:
+            t1_rest(st, e)
+            left += cand[n:]; break
+        if done % 10 == 0:
+            save_state(st)
+    save_state(st)
+    say(f'Transcribe 1: {done} calls done this run ({st["n"].get("t1", 0)} written today)')
+    return left
+
+
 def main():
     st = load_state()
     today = quota_day()
     if st.get('day') != today:
         st.update(day=today, n={'old': 0, 'new': 0})
-    if time.time() < st.get('rest_until', 0):                    # Gemini was busy last time: rest (every try spends quota)
-        say(f'resting after Gemini errors ({st.get("fails", 0)} in a row) — {round((st["rest_until"] - time.time()) / 60)} min left')
-        return
     say(f'quota day {today}: back-catalogue requests {st["n"]["old"]}/{CAP["old"]}, fresh {st["n"]["new"]}/{CAP["new"]}')
 
     box = dbx.Dropbox()
@@ -156,6 +240,13 @@ def main():
     if not os.path.exists(REF):
         say('no ref.mp3 (the owner voice sample) in the job data — not starting')
         return
+    cand = t1_pass(box, st, cand, vocab, T1_MINUTES)             # 1st choice: Transcribe 1, one call at a time
+    if not cand:
+        return
+    if time.time() < st.get('rest_until', 0):                    # Flash was busy last time: rest (every try spends quota)
+        say(f'Flash resting after errors ({st.get("fails", 0)} in a row) — {round((st["rest_until"] - time.time()) / 60)} min left')
+        return
+    say(f'Flash method for the rest: {len(cand)} calls')
 
     fresh_from = (datetime.date.today() - datetime.timedelta(days=FRESH_DAYS)).isoformat()
     tmp = tempfile.mkdtemp()
@@ -189,9 +280,8 @@ def main():
             if dur < 2:
                 st['done'][info[0]] = {'s': 'empty'}; os.remove(mp3); i += 1; continue
             nbytes = os.path.getsize(mp3)
-            if nbytes > BATCH_MAX_BYTES:                          # > ~90 min: too big for one request
-                fail(st, info[0], 'too long'); st['tries'][info[0]] = MAX_ATTEMPTS; st['done'][info[0]] = {'s': 'failed', 'why': 'too long'}
-                os.remove(mp3); i += 1; continue
+            if nbytes > BATCH_MAX_BYTES:                          # > ~90 min: too big for one Flash request —
+                os.remove(mp3); i += 1; continue                  # left for Transcribe 1 (10-min pieces, any length)
             if batch and (size + nbytes > BATCH_MAX_BYTES or sec + dur > BATCH_SEC * 1.4):
                 os.remove(mp3); break                             # does not fit: the next request starts with it
             batch.append((info, T.split_mp3(mp3, dur), dur)); sec += dur; size += nbytes; i += 1

@@ -72,10 +72,11 @@ class Dropbox:
         return json.loads(raw) if raw else {}
 
     def list_all(self, path):
-        """Every file under `path` (recursive): [{'id', 'name', 'size', 'path'}]."""
+        """Every file under `path` (recursive): [{'id', 'name', 'size', 'path', 'shown', 'mtime'}]."""
         out, res = [], self.api('files/list_folder', {'path': path, 'recursive': True, 'limit': 2000})
         while True:
-            out += [{'id': e['id'], 'name': e['name'], 'size': e.get('size', 0), 'path': e['path_lower']}
+            out += [{'id': e['id'], 'name': e['name'], 'size': e.get('size', 0), 'path': e['path_lower'],
+                     'shown': e.get('path_display'), 'mtime': e.get('server_modified', '')}
                     for e in res['entries'] if e['.tag'] == 'file']
             if not res.get('has_more'):
                 return out
