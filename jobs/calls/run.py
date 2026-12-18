@@ -241,6 +241,8 @@ def main():
         say('no ref.mp3 (the owner voice sample) in the job data — not starting')
         return
     cand = t1_pass(box, st, cand, vocab, T1_MINUTES)             # 1st choice: Transcribe 1, one call at a time
+    if time.time() >= st.get('t1_rest_until', 0):                # T1 is fine (time ran out, or only T1-failed calls left)
+        cand = [c for c in cand if c[3][0] in st.get('t1_failed', {})]   # Flash only for calls T1 could not do
     if not cand:
         return
     if time.time() < st.get('rest_until', 0):                    # Flash was busy last time: rest (every try spends quota)
