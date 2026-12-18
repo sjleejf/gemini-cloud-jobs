@@ -45,9 +45,12 @@ class Failed(Exception):
     """This call got no usable answer."""
 
 
+OWNER = ['이상준', '이상준 목사']   # the owner's own name is not in the word list (it was heard as 이창주, 2026-12-18)
+
+
 def terms(vocab):
     v = vocab or {}
-    return list(dict.fromkeys(t for t in (v.get('names') or []) + (v.get('words') or []) if t and len(t) <= 100))[:1000]
+    return list(dict.fromkeys(t for t in OWNER + (v.get('names') or []) + (v.get('words') or []) if t and len(t) <= 100))[:1000]
 
 
 def make_piece(ref, mp3, start, length, out):
