@@ -20,6 +20,12 @@ around every run (`cloudstate.py`). API keys and the database key are repository
 | `.github/workflows/job.yml` | the generic runner, **manual only** — no job runs on a schedule. |
 
 ## Job `calls` (built + pushed 2026-11-13; scheduled; transcribing since 2026-11-14)
+**2026-12-18: Gemini Transcribe 1 first** (`jobs/calls/transcribe1.py`; owner chose it after a 4-call test). One call at a time,
+10-minute pieces each with the owner's voice sample in front (the speaker label heard in the sample = 나; < 60 % one label → `?`),
+the word list as `custom_vocabulary`, no length limit. `run.py`: T1 for up to `CALLS_T1_MINUTES` (30) per run, then the old Flash
+batches for what is left (only when T1 was unavailable or failed a call; T1-failed calls retry T1 after 7 days). T1 per-day 429 →
+T1 rests until the LA quota day turns; 503 → 30 min. Calls once refused as "too long" were reopened (`t1_reopened` in state).
+Requests log as model `gemini-transcribe-1`, task `sjindex_calls`.
 **Status 2026-11-16:** works end to end (~120 transcripts). The 403 `"free tier is not available for this project"` comes
 only from keys 1 and 6 when asked from the runner (they work from the PC); keys 2–5 work. **Fixed 2026-11-16:** `gemini.py`
 now skips a key that gives that 403 and remembers it in `data/_key_skip.json` (re-asked after 7 days), so the run goes on
